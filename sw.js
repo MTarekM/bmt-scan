@@ -1,5 +1,5 @@
 // Keeps the app usable with no connection. Calls to the registry are never cached.
-const CACHE = 'bmtscan-v1';
+const CACHE = 'bmtscan-v2';
 const SHELL = ['./', 'index.html', 'app.js', 'pdfwriter.js', 'styles.css', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
