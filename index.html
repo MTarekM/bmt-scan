@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f4c5c">
+<title>BMT Scan</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <button id="back" class="icon" aria-label="Back" hidden>‹</button>
+  <h1 id="title">BMT Scan</h1>
+  <span id="net" class="pill">offline</span>
+  <button id="settingsBtn" class="icon" aria-label="Settings">⚙</button>
+</header>
+
+<main id="view"></main>
+
+<!-- live camera for batch capture -->
+<div id="camera" class="camera" hidden>
+  <video id="video" playsinline autoplay muted></video>
+  <div class="camctl">
+    <button id="camDone" class="secondary">Done</button>
+    <button id="shutter" class="shutter" aria-label="Take photo"></button>
+    <span id="camCount" class="pill">0</span>
+  </div>
+</div>
+
+<input id="filePick" type="file" accept="image/*,application/pdf" multiple hidden>
+<input id="camPick" type="file" accept="image/*" capture="environment" hidden>
+
+<template id="tpl-settings">
+  <section class="card">
+    <h2>Connection</h2>
+    <label>Registry link (web app URL)<input id="sUrl" type="url" placeholder="https://script.google.com/macros/s/…/exec"></label>
+    <label>Unit code<input id="sToken" type="password" autocomplete="off"></label>
+    <label>Your name<input id="sUser" type="text" placeholder="Dr …"></label>
+    <label class="row"><input id="sClean" type="checkbox"> Clean scan look (white paper, dark ink)</label>
+    <div class="row gap"><button id="sSave">Save</button><button id="sTest" class="secondary">Test connection</button></div>
+    <p id="sMsg" class="muted"></p>
+  </section>
+  <section class="card muted small">
+    <p>Photos and cases stay on this phone until they are sent. Reading the handwriting needs a connection; taking photos, making PDFs and keeping the queue do not.</p>
+  </section>
+</template>
+
+<script src="pdfwriter.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
