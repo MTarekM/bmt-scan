@@ -47,3 +47,4 @@ td input { margin: 0; padding: 6px; }
 .shutter { width: 72px; height: 72px; border-radius: 99px; background: #fff; border: 6px solid #9aa; }
 .big { font-size: 22px; font-weight: 700; }
 [dir=rtl] { unicode-bidi: plaintext; }
+.status.queued.error, .status.error { background: var(--bad); color: #fff; }

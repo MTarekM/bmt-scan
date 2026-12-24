@@ -204,23 +204,52 @@ async function sharePdf(c) {
 
 /* -------------------------------------------------------------- server */
 async function call(action, body) {
-  if (!S.url || !S.token) throw new Error('Set the registry link and unit code in Settings.');
-  const res = await fetch(S.url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // simple request: no CORS preflight
-    body: JSON.stringify(Object.assign({ action, token: S.token, user: S.user }, body))
-  });
-  const j = await res.json();
-  if (!j.ok) { const e = new Error(j.error || 'Server error'); e.retryable = j.retryable; throw e; }
+  if (!S.url || !S.token) { const e = new Error(SETUP_MSG); e.setup = true; throw e; }
+  let res;
+  try {
+    res = await fetch(S.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // simple request: no CORS preflight
+      body: JSON.stringify(Object.assign({ action, token: S.token, user: S.user }, body))
+    });
+  } catch (err) {
+    const e = new Error(navigator.onLine
+      ? 'Could not reach the registry. The network or a web filter may be blocking script.google.com. It will try again.'
+      : 'No connection. It will be sent when you are online.');
+    e.retryable = true; throw e;
+  }
+  const text = await res.text();
+  let j;
+  try { j = JSON.parse(text); } catch (err) {
+    const e = new Error(/<html|<!doctype/i.test(text)
+      ? 'The registry link answered with a web page, not the registry (HTTP ' + res.status + '). Check the link in Settings, or a web filter may be blocking it.'
+      : 'The registry sent an answer the app could not read (HTTP ' + res.status + ').');
+    e.retryable = true; throw e;
+  }
+  if (!j.ok) {
+    const msg = j.error === 'Not authorised' ? 'The unit code was not accepted. Check it in Settings.' : (j.error || 'Server error');
+    const e = new Error(msg); e.retryable = j.retryable; throw e;
+  }
   return j;
+}
+
+const SETUP_MSG = 'Not sent: the registry link and unit code are missing. Open Settings (the gear, top right) and enter them.';
+function statusText(c) {
+  if (c.status === 'queued' && c.error) return navigator.onLine ? 'Not sent yet' : 'Waiting for a connection';
+  return STATUS[c.status] || c.status;
 }
 
 let syncing = false;
 async function syncAll() {
-  if (syncing || !navigator.onLine || !S.url) return;
+  if (syncing || !navigator.onLine) return;
   syncing = true;
   try {
     const cases = (await allCases()).filter(c => c.status === 'queued' || c.status === 'reading');
+    if (!S.url || !S.token) {                     // nothing can be sent: say why on each waiting file
+      for (const c of cases) if (c.error !== SETUP_MSG) { c.status = 'queued'; c.error = SETUP_MSG; await putCase(c); }
+      if (cases.length) refresh();
+      return;
+    }
     for (const c of cases) await syncCase(c.id);
   } finally { syncing = false; }
 }
@@ -284,11 +313,13 @@ async function renderHome(v) {
       <div class="meta"><div class="name" dir="auto">${esc(c.label || 'Untitled file')}</div>
       <div class="small muted">${c.pages.length} page(s) · ${fmtDate(c.created)}</div>
       ${c.error ? `<div class="small" style="color:var(--bad)">${esc(c.error)}</div>` : ''}</div>
-      <span class="status ${c.status}">${STATUS[c.status] || c.status}${c.status === 'reading' ? ' ' + Object.keys(c.readPages || {}).length + '/' + c.pages.length : ''}</span>
+      <span class="status ${c.status}${c.error ? ' error' : ''}">${statusText(c)}${c.status === 'reading' ? ' ' + Object.keys(c.readPages || {}).length + '/' + c.pages.length : ''}</span>
     </div>`;
   }).join('');
-  v.innerHTML = (rows || `<div class="card muted">No files yet. Tap <b>New patient file</b>, then photograph the chart pages one after another.</div>`) +
+  const banner = (!S.url || !S.token) ? `<div class="card" id="setupBanner" style="border-left:4px solid var(--bad)"><b>Not set up yet.</b> Files can't be sent until you enter the registry link and unit code. <button id="goSettings" class="secondary">Open Settings</button></div>` : '';
+  v.innerHTML = banner + (rows || `<div class="card muted">No files yet. Tap <b>New patient file</b>, then photograph the chart pages one after another.</div>`) +
     `<button class="fab" id="newCase">+ New patient file</button>`;
+  if ($('#goSettings')) $('#goSettings').onclick = () => go('settings');
   for (const img of v.querySelectorAll('img[data-thumb]')) {
     if (img.dataset.thumb) getPage(img.dataset.thumb).then(p => { if (p) img.src = p.thumb; });
   }
@@ -335,7 +366,7 @@ async function renderCase(v, id) {
         <button id="pdf" class="secondary" ${!c.pages.length ? 'disabled' : ''}>Make PDF</button>
         <button id="delCase" class="secondary">Delete file</button>
       </div>
-      <p class="small muted">${STATUS[c.status] || ''}${c.error ? ' — ' + esc(c.error) : ''}. Sending works offline too: the file waits and goes when a connection is back.</p>
+      <p class="small muted">${statusText(c)}${c.error ? ' — ' + esc(c.error) : ''}. Sending works offline too: the file waits and goes when a connection is back.</p>
     </section>`;
   $('#label').onchange = async e => { const x = await getCase(id); x.label = e.target.value.trim(); await putCase(x); };
   $('#hint').onchange = async e => { const x = await getCase(id); x.hint = e.target.value.trim(); await putCase(x); };
@@ -345,7 +376,7 @@ async function renderCase(v, id) {
   $('#send').onclick = async () => {
     const x = await getCase(id); x.status = 'queued'; x.error = null; await putCase(x);
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    toast(navigator.onLine ? 'Sending…' : 'Saved. It will be sent when you are online.');
+    toast(!S.url || !S.token ? 'Saved, but not sent: enter the registry link and unit code in Settings.' : navigator.onLine ? 'Sending…' : 'Saved. It will be sent when you are online.');
     go('home'); syncAll();
   };
   $('#delCase').onclick = async () => {
@@ -478,7 +509,8 @@ function renderSettings(v) {
   $('#sUrl').value = S.url; $('#sToken').value = S.token; $('#sUser').value = S.user; $('#sClean').checked = S.clean;
   $('#sSave').onclick = () => {
     S.set('url', $('#sUrl').value.trim()); S.set('token', $('#sToken').value.trim()); S.set('user', $('#sUser').value.trim());
-    S.set('clean', $('#sClean').checked ? '1' : '0'); toast('Saved'); syncAll();
+    S.set('clean', $('#sClean').checked ? '1' : '0'); toast('Saved');
+    allCases().then(async cs => { for (const c of cs) if (c.status === 'error' && /unit code|registry link/.test(c.error || '')) { c.status = 'queued'; await putCase(c); } syncAll(); });
   };
   $('#sTest').onclick = async () => {
     $('#sSave').click();
