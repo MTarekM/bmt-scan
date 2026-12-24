@@ -45,13 +45,31 @@ const putPage = p => tx('pages', 'readwrite', s => req(s.put(p)));
 const delPage = id => tx('pages', 'readwrite', s => req(s.delete(id)));
 
 /* ------------------------------------------------------------ settings */
+const DEFAULT_URL = 'https://script.google.com/macros/s/AKfycby7169G6uSFGfUbxi85u58QZfo3sodulQOlCbuUH-9IrlM2ggDa4xKsJ5WMiNZYPZvK/exec';
 const S = {
-  get url() { return localStorage.getItem('url') || ''; },
+  get url() { return localStorage.getItem('url') || DEFAULT_URL; },
   get token() { return localStorage.getItem('token') || ''; },
   get user() { return localStorage.getItem('user') || ''; },
   get clean() { return localStorage.getItem('clean') !== '0'; },
   set(k, v) { localStorage.setItem(k, v); }
 };
+
+/* One-tap setup: a link ending in #code=... (and optionally &url=...) saves them and clears the address bar.
+   The part after # never leaves the phone, so the unit code is not sent to GitHub. */
+function codeFrom(text) {
+  const t = (text || '').trim(); const i = t.indexOf('#');
+  if (i < 0) return { code: t };
+  const q = new URLSearchParams(t.slice(i + 1)); return { code: (q.get('code') || '').trim(), url: (q.get('url') || '').trim() };
+}
+function applySetupLink() {
+  if (!location.hash || location.hash.indexOf('code=') < 0) return false;
+  const { code, url } = codeFrom(location.hash);
+  if (code) S.set('token', code);
+  if (url && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) S.set('url', url);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (code) { toast('Set up. This phone is now linked to the registry.'); return true; }
+  return false;
+}
 
 /* ------------------------------------------------------------- helpers */
 const $ = s => document.querySelector(s);
@@ -233,7 +251,7 @@ async function call(action, body) {
   return j;
 }
 
-const SETUP_MSG = 'Not sent: the registry link and unit code are missing. Open Settings (the gear, top right) and enter them.';
+const SETUP_MSG = 'Not sent: this phone is not set up yet. Open the setup link from your unit once, or enter the unit code in Settings (the gear, top right).';
 function statusText(c) {
   if (c.status === 'queued' && c.error) return navigator.onLine ? 'Not sent yet' : 'Waiting for a connection';
   return STATUS[c.status] || c.status;
@@ -316,7 +334,7 @@ async function renderHome(v) {
       <span class="status ${c.status}${c.error ? ' error' : ''}">${statusText(c)}${c.status === 'reading' ? ' ' + Object.keys(c.readPages || {}).length + '/' + c.pages.length : ''}</span>
     </div>`;
   }).join('');
-  const banner = (!S.url || !S.token) ? `<div class="card" id="setupBanner" style="border-left:4px solid var(--bad)"><b>Not set up yet.</b> Files can't be sent until you enter the registry link and unit code. <button id="goSettings" class="secondary">Open Settings</button></div>` : '';
+  const banner = (!S.url || !S.token) ? `<div class="card" id="setupBanner" style="border-left:4px solid var(--bad)"><b>Not set up yet.</b> Files can't be sent until you open the setup link from your unit once, or enter the unit code in Settings. <button id="goSettings" class="secondary">Open Settings</button></div>` : '';
   v.innerHTML = banner + (rows || `<div class="card muted">No files yet. Tap <b>New patient file</b>, then photograph the chart pages one after another.</div>`) +
     `<button class="fab" id="newCase">+ New patient file</button>`;
   if ($('#goSettings')) $('#goSettings').onclick = () => go('settings');
@@ -376,7 +394,7 @@ async function renderCase(v, id) {
   $('#send').onclick = async () => {
     const x = await getCase(id); x.status = 'queued'; x.error = null; await putCase(x);
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    toast(!S.url || !S.token ? 'Saved, but not sent: enter the registry link and unit code in Settings.' : navigator.onLine ? 'Sending…' : 'Saved. It will be sent when you are online.');
+    toast(!S.url || !S.token ? 'Saved, but not sent: open the setup link from your unit, or enter the unit code in Settings.' : navigator.onLine ? 'Sending…' : 'Saved. It will be sent when you are online.');
     go('home'); syncAll();
   };
   $('#delCase').onclick = async () => {
@@ -508,9 +526,9 @@ function renderSettings(v) {
   v.innerHTML = ''; v.appendChild($('#tpl-settings').content.cloneNode(true));
   $('#sUrl').value = S.url; $('#sToken').value = S.token; $('#sUser').value = S.user; $('#sClean').checked = S.clean;
   $('#sSave').onclick = () => {
-    S.set('url', $('#sUrl').value.trim()); S.set('token', $('#sToken').value.trim()); S.set('user', $('#sUser').value.trim());
+    const pasted = codeFrom($('#sToken').value); S.set('url', $('#sUrl').value.trim() || pasted.url || DEFAULT_URL); S.set('token', pasted.code); S.set('user', $('#sUser').value.trim());
     S.set('clean', $('#sClean').checked ? '1' : '0'); toast('Saved');
-    allCases().then(async cs => { for (const c of cs) if (c.status === 'error' && /unit code|registry link/.test(c.error || '')) { c.status = 'queued'; await putCase(c); } syncAll(); });
+    requeueSetupErrors();
   };
   $('#sTest').onclick = async () => {
     $('#sSave').click();
@@ -527,7 +545,12 @@ $('#settingsBtn').onclick = () => go('settings');
 $('#shutter').onclick = shoot; $('#camDone').onclick = closeCamera;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+function requeueSetupErrors() {
+  return allCases().then(async cs => { for (const c of cs) if (c.status === 'error' && /unit code|registry link|not set up/.test(c.error || '')) { c.status = 'queued'; await putCase(c); } syncAll(); });
+}
+if (applySetupLink()) requeueSetupErrors();
 history.replaceState(current, '');
+window.addEventListener('hashchange', () => { if (applySetupLink()) { render(); requeueSetupErrors(); } });
 netState(); render();
 setInterval(syncAll, 30000);
-if (!S.url) setTimeout(() => toast('First, open Settings and enter the registry link and unit code.'), 600);
+if (!S.token) setTimeout(() => toast('First, open the setup link from your unit, or enter the unit code in Settings.'), 600);
