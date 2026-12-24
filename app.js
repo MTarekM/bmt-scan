@@ -366,7 +366,7 @@ async function renderCase(v, id) {
         <button id="pdf" class="secondary" ${!c.pages.length ? 'disabled' : ''}>Make PDF</button>
         <button id="delCase" class="secondary">Delete file</button>
       </div>
-      <p class="small muted">${statusText(c)}${c.error ? ' — ' + esc(c.error) : ''}. Sending works offline too: the file waits and goes when a connection is back.</p>
+      <p class="small muted">${(statusText(c) + (c.error ? ' — ' + esc(c.error) : '')).replace(/\.$/, '')}. Sending works offline too: the file waits and goes when a connection is back.</p>
     </section>`;
   $('#label').onchange = async e => { const x = await getCase(id); x.label = e.target.value.trim(); await putCase(x); };
   $('#hint').onchange = async e => { const x = await getCase(id); x.hint = e.target.value.trim(); await putCase(x); };
