@@ -65,7 +65,7 @@ function applySetupLink() {
   if (!location.hash || location.hash.indexOf('code=') < 0) return false;
   const { code, url } = codeFrom(location.hash);
   if (code) S.set('token', code);
-  if (url && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) S.set('url', url);
+  if (url && /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(url)) S.set('url', url);
   history.replaceState(history.state, '', location.pathname + location.search);
   if (code) { toast('Set up. This phone is now linked to the registry.'); return true; }
   return false;
