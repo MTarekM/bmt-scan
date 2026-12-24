@@ -246,7 +246,7 @@ async function call(action, body) {
   }
   if (!j.ok) {
     const msg = j.error === 'Not authorised' ? 'The unit code was not accepted. Check it in Settings.' : (j.error || 'Server error');
-    const e = new Error(msg); e.retryable = j.retryable; throw e;
+    const e = new Error(msg); e.retryable = j.retryable || /ANTHROPIC_API_KEY|API key/i.test(msg); throw e;
   }
   return j;
 }
@@ -262,7 +262,8 @@ async function syncAll() {
   if (syncing || !navigator.onLine) return;
   syncing = true;
   try {
-    const cases = (await allCases()).filter(c => c.status === 'queued' || c.status === 'reading');
+    const cases = (await allCases()).filter(c => (c.status === 'queued' || c.status === 'reading')
+      && !(/ANTHROPIC_API_KEY|API key/i.test(c.error || '') && Date.now() - (c.lastTry || 0) < 5 * 60e3));   // key missing: try again every 5 minutes
     if (!S.url || !S.token) {                     // nothing can be sent: say why on each waiting file
       for (const c of cases) if (c.error !== SETUP_MSG) { c.status = 'queued'; c.error = SETUP_MSG; await putCase(c); }
       if (cases.length) refresh();
@@ -294,7 +295,7 @@ async function syncCase(id) {
   } catch (e) {
     c = await getCase(id);
     c.status = e.retryable || !navigator.onLine ? 'queued' : 'error';
-    c.error = String(e.message || e);
+    c.error = String(e.message || e); c.lastTry = Date.now();
     await putCase(c);
   }
   refresh();
@@ -380,7 +381,7 @@ async function renderCase(v, id) {
     </section>
     <section class="card">
       <div class="row gap">
-        <button id="send" class="warn" ${!c.pages.length || locked ? 'disabled' : ''}>Send for reading</button>
+        <button id="send" class="warn" ${!c.pages.length || locked ? 'disabled' : ''}>${c.status === 'error' || c.error ? 'Send again' : 'Send for reading'}</button>
         <button id="pdf" class="secondary" ${!c.pages.length ? 'disabled' : ''}>Make PDF</button>
         <button id="delCase" class="secondary">Delete file</button>
       </div>
@@ -546,9 +547,9 @@ $('#shutter').onclick = shoot; $('#camDone').onclick = closeCamera;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 function requeueSetupErrors() {
-  return allCases().then(async cs => { for (const c of cs) if (c.status === 'error' && /unit code|registry link|not set up/.test(c.error || '')) { c.status = 'queued'; await putCase(c); } syncAll(); });
+  return allCases().then(async cs => { for (const c of cs) if (c.status === 'error' && /unit code|registry link|not set up|ANTHROPIC_API_KEY|API key/i.test(c.error || '')) { c.status = 'queued'; await putCase(c); } syncAll(); });
 }
-if (applySetupLink()) requeueSetupErrors();
+applySetupLink(); requeueSetupErrors();
 history.replaceState(current, '');
 window.addEventListener('hashchange', () => { if (applySetupLink()) { render(); requeueSetupErrors(); } });
 netState(); render();
