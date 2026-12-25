@@ -280,16 +280,16 @@ async function syncCase(id) {
       const n = i + 1, p = await getPage(c.pages[i]);
       if (c.readPages[n] === p.id + ':' + p.w + 'x' + p.h) continue;      // already read, unchanged
       const small = await processImage(p.blob, { clean: false, maxSide: SEND_SIDE });
-      const r = await call('uploadPage', { caseId: c.id, page: n, image: await blobToB64(small.blob), mediaType: 'image/jpeg', hint: c.hint || '' });
+      const r = await call('uploadPage', { caseId: c.id, page: n, image: await blobToB64(small.blob), mediaType: 'image/jpeg', hint: c.hint || '', registry: c.registry || 'bmt' });
       c = await getCase(id);
       c.readPages[n] = p.id + ':' + p.w + 'x' + p.h;
       c.pageInfo = c.pageInfo || {}; c.pageInfo[n] = r.summary;
       await putCase(c); refresh();
     }
     const pdf = await casePdf(c);
-    const f = await call('finalize', { caseId: c.id, pageCount: c.pages.length, scanPdf: pdf.size < 25e6 ? await blobToB64(pdf) : null });
+    const f = await call('finalize', { caseId: c.id, registry: c.registry || 'bmt', pageCount: c.pages.length, scanPdf: pdf.size < 25e6 ? await blobToB64(pdf) : null });
     c = await getCase(id);
-    c.proposal = f.proposal; c.status = 'review'; c.label = c.label || f.proposal.identity.name;
+    c.proposal = f.proposal; c.status = 'review'; c.label = c.label || (f.proposal.identity ? f.proposal.identity.name : f.proposal.org.patient.name);
     await putCase(c);
     notify('Ready to check: ' + (c.label || 'a case'));
   } catch (e) {
@@ -330,14 +330,14 @@ async function renderHome(v) {
     return `<div class="card case" data-id="${c.id}">
       <img data-thumb="${thumbId || ''}" alt="">
       <div class="meta"><div class="name" dir="auto">${esc(c.label || 'Untitled file')}</div>
-      <div class="small muted">${c.pages.length} page(s) · ${fmtDate(c.created)}</div>
+      <div class="small muted">${c.registry === 'malignant' ? 'Malignant hematology · ' : 'BMT · '}${c.pages.length} page(s) · ${fmtDate(c.created)}</div>
       ${c.error ? `<div class="small" style="color:var(--bad)">${esc(c.error)}</div>` : ''}</div>
       <span class="status ${c.status}${c.error ? ' error' : ''}">${statusText(c)}${c.status === 'reading' ? ' ' + Object.keys(c.readPages || {}).length + '/' + c.pages.length : ''}</span>
     </div>`;
   }).join('');
   const banner = (!S.url || !S.token) ? `<div class="card" id="setupBanner" style="border-left:4px solid var(--bad)"><b>Not set up yet.</b> Files can't be sent until you open the setup link from your unit once, or enter the unit code in Settings. <button id="goSettings" class="secondary">Open Settings</button></div>` : '';
-  v.innerHTML = banner + (rows || `<div class="card muted">No files yet. Tap <b>New patient file</b>, then photograph the chart pages one after another.</div>`) +
-    `<button class="fab" id="newCase">+ New patient file</button>`;
+  v.innerHTML = banner + (rows || `<div class="card muted">No files yet. Tap <b>BMT file</b> or <b>Malignant hematology file</b>, then photograph the chart pages one after another.</div>`) +
+    `<div class="fabs"><button class="fab" id="newCase">+ BMT file</button><button class="fab alt2" id="newMh">+ Malignant hematology file</button></div>`;
   if ($('#goSettings')) $('#goSettings').onclick = () => go('settings');
   for (const img of v.querySelectorAll('img[data-thumb]')) {
     if (img.dataset.thumb) getPage(img.dataset.thumb).then(p => { if (p) img.src = p.thumb; });
@@ -346,10 +346,12 @@ async function renderHome(v) {
     const c = await getCase(el.dataset.id);
     go(c.status === 'review' || c.status === 'done' ? 'review' : 'case', c.id);
   });
-  $('#newCase').onclick = async () => {
-    const c = { id: uid(), created: Date.now(), label: '', status: 'draft', pages: [], readPages: {}, hint: '' };
+  const newCase = registry => async () => {
+    const c = { id: uid(), created: Date.now(), label: '', status: 'draft', pages: [], readPages: {}, hint: '', registry };
     await putCase(c); go('case', c.id);
   };
+  $('#newCase').onclick = newCase('bmt');
+  $('#newMh').onclick = newCase('malignant');
 }
 
 async function renderCase(v, id) {
@@ -368,6 +370,9 @@ async function renderCase(v, id) {
   const locked = c.status === 'reading';
   v.innerHTML = `
     <section class="card">
+      <label>Registry<select id="registry" ${locked ? 'disabled' : ''}>
+        <option value="bmt" ${c.registry !== 'malignant' ? 'selected' : ''}>BMT (transplant work-up)</option>
+        <option value="malignant" ${c.registry === 'malignant' ? 'selected' : ''}>Malignant hematology (diagnosis, every treatment line, responses)</option></select></label>
       <label>Patient (optional, helps you find the file)<input id="label" dir="auto" value="${esc(c.label)}" placeholder="name or bed"></label>
       <label>Note for the reader (optional)<input id="hint" value="${esc(c.hint)}" placeholder="e.g. second transplant, pages 10-14 are follow-up"></label>
     </section>
@@ -388,6 +393,7 @@ async function renderCase(v, id) {
       <p class="small muted">${(statusText(c) + (c.error ? ' — ' + esc(c.error) : '')).replace(/\.$/, '')}. Sending works offline too: the file waits and goes when a connection is back.</p>
     </section>`;
   $('#label').onchange = async e => { const x = await getCase(id); x.label = e.target.value.trim(); await putCase(x); };
+  $('#registry').onchange = async e => { const x = await getCase(id); x.registry = e.target.value; x.readPages = {}; x.proposal = null; x.status = 'draft'; await putCase(x); };
   $('#hint').onchange = async e => { const x = await getCase(id); x.hint = e.target.value.trim(); await putCase(x); };
   $('#cam').onclick = () => openCamera(id);
   $('#pick').onclick = () => { const f = $('#filePick'); f.value = ''; f.onchange = () => importFiles(id, f.files); f.click(); };
@@ -458,6 +464,7 @@ function closeCamera() {
 async function renderReview(v, id) {
   const c = await getCase(id);
   if (!c || !c.proposal) return go('case', id);
+  if (c.proposal.registry === 'malignant') return renderMhReview(v, id, c);
   const P = c.proposal, m = P.match;
   $('#title').textContent = P.identity.name || 'Check the file';
   const decided = c.status === 'done';

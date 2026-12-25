@@ -48,3 +48,11 @@ td input { margin: 0; padding: 6px; }
 .big { font-size: 22px; font-weight: 700; }
 [dir=rtl] { unicode-bidi: plaintext; }
 .status.queued.error, .status.error { background: var(--bad); color: #fff; }
+.fabs { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.fabs .fab { position: static; }
+.fab.alt2 { background: #6a3d7c; }
+.mh table td { vertical-align: top; }
+.mh .tl td:first-child { white-space: nowrap; }
+.mh .kind { font-size: 12px; padding: 1px 6px; border-radius: 6px; background: #eef; }
+.mh .kind.t { background: #e7f0ff; } .mh .kind.r { background: #e9f7ef; } .mh .kind.e { background: #fff4e0; }
+.mh tr.off { opacity: .45; text-decoration: line-through; }
