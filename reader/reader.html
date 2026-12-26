@@ -50,6 +50,14 @@ td input { margin: 0; padding: 5px; }
     <div class="row"><button id="saveSetup" class="secondary">Save link</button><button id="pull" class="secondary">Copy the registry here</button><span id="regMsg" class="small muted"></span></div>
   </div>
   <div class="card">
+    <h2>Accuracy test (once per computer and model, before saving anything)</h2>
+    <p class="small muted">Reads the unit's sample charts and compares every value with a hand-checked answer file. Only kinds of field that score 95% or more are filled in for you; the others stay empty for you to type, with the reader's guess shown beside them.</p>
+    <label>Answer file (reader-test-reference.json)<input id="tRef" type="file" accept="application/json"></label>
+    <label>The sample charts (the PDFs named in the answer file)<input id="tFiles" type="file" accept="application/pdf,image/*" multiple></label>
+    <div class="row"><button id="tRun" class="secondary">Run the test</button><span id="tMsg" class="small"></span></div>
+    <div id="tOut"></div>
+  </div>
+  <div class="card">
     <h2>3. Chart pages</h2>
     <div class="row">
       <select id="kind" style="width:auto"><option value="bmt">BMT file</option><option value="mh">Malignant hematology file</option></select>
@@ -75,7 +83,8 @@ td input { margin: 0; padding: 5px; }
     <p class="small muted">Look at each value against the page. Grey chips are other pages' readings: tap one to use it. Empty boxes were not found.</p>
     <div id="flags"></div>
     <table id="fields"></table>
-    <div class="row" style="margin-top:10px"><button id="save">Save to registry</button><span id="saveMsg" class="small"></span></div>
+    <label class="row" style="margin-top:10px"><input type="checkbox" id="checked" style="width:auto"> I checked every value above against the pages</label>
+    <div class="row" style="margin-top:6px"><button id="save">Save to registry</button><span id="saveMsg" class="small"></span></div>
   </div>
 </section>
 </main>
@@ -102,6 +111,11 @@ function bmtFields() {
   if (!REG || !REG.form || !REG.form.rows) return BMT_FIELDS;
   const H = REG.form.headers, c = H.indexOf('column'), t = H.indexOf('type');
   return REG.form.rows.filter(r => r[c] && r[t] !== 'derived' && r[t] !== 'unit').map(r => String(r[c]));
+}
+function pickHints() {
+  if (!REG || !REG.picklists) return 'Codes: positive/negative as pos/neg; CMV as 1 positive, 0 negative; ABO like O+ or A-; MRD as 0 negative or a number.';
+  const by = {}; REG.picklists.forEach(r => { (by[r[0]] = by[r[0]] || []).push(String(r[1])); });
+  return 'For these keys use one of the listed codes: ' + Object.keys(by).filter(k => by[k].length <= 25).map(k => k + ' ' + JSON.stringify(by[k])).join('; ');
 }
 function picks(col) { return REG && REG.picklists ? REG.picklists.filter(r => r[0] === col).map(r => String(r[1])) : []; }
 
@@ -141,6 +155,7 @@ Copy what is written; do not guess. Keep the patient's name in Arabic script as 
 Sex: 1 for male, 2 for female. HLA: two antigens or alleles per locus separated by a comma, e.g. "02,24".
 Return one JSON object. Use only these keys, and leave out any key that is not on this page:
 ${JSON.stringify(bmtFields())}
+${pickHints()}
 Also add "page_type" with a short description of the page.`;
 }
 
@@ -232,11 +247,13 @@ function renderMatch(kind) {
   $('#pq').oninput = show; show();
 }
 function fieldRow(key, label, val, alt) {
+  const passed = passedCats() || [];
+  if (val && !passed.includes(catOf(label, val))) { alt = [{ value: val, page: 'reader guess' }].concat(alt || []); val = ''; }
   const list = picks(label);
   const dl = list.length ? `<datalist id="dl${esc(key)}">${list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '';
   const cur = chosen && chosen.obj[label] != null && chosen.obj[label] !== '' ? `<div class="small muted" dir="auto">registry now: ${esc(chosen.obj[label])}</div>` : '';
   return `<tr><td>${esc(label)}</td><td><input data-k="${esc(key)}" dir="auto" value="${esc(val)}" ${list.length ? `list="dl${esc(key)}"` : ''}>${dl}${cur}
-    ${(alt || []).map(a => `<button class="alt" data-k="${esc(key)}" data-v="${esc(a.value)}">p${a.page}: ${esc(a.value)}</button>`).join('')}</td></tr>`;
+    ${(alt || []).map(a => `<button class="alt" data-k="${esc(key)}" data-v="${esc(a.value)}">${typeof a.page === 'number' ? 'p' + a.page : a.page}: ${esc(a.value)}</button>`).join('')}</td></tr>`;
 }
 function renderFields(kind) {
   $('#fieldsCard').hidden = false;
@@ -307,9 +324,88 @@ async function flushOutbox() {
   return out.length - left.length;
 }
 
+/* ------------------------------------------------------ accuracy test */
+const HLA_COLS = /^(HLA |R_DQ|D-DQ)/;
+function catOf(col, expected) {
+  const ar = /[\u0600-\u06FF]/.test(expected);
+  if (ar) return 'Arabic text';
+  if (HLA_COLS.test(col)) return 'HLA typing';
+  if (/date|DayZero|^dob$/i.test(col) || /^\d{4}-\d{2}(-\d{2})?$/.test(expected)) return 'Dates';
+  if (/regimen/.test(col)) return 'Regimens';
+  if (/^-?\d+(\.\d+)?$/.test(String(expected).trim())) return 'Numbers and lab values';
+  return 'English text and codes';
+}
+function nText(s) { return normAr(s).replace(/\bnegative\b|-ve\b|\bneg\b/g, '-').replace(/\bpositive\b|\+ve\b|\bpos\b/g, '+').replace(/([a-z0-9\u0600-\u06ff])-(?=[a-z0-9\u0600-\u06ff])/g, '$1').replace(/[^a-z0-9\u0600-\u06ff+-]/g, ''); }
+function toIso(s) {
+  s = String(s || '').trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/); if (m) return m[1] + '-' + m[2].padStart(2, '0') + (m[3] ? '-' + m[3].padStart(2, '0') : '');
+  m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/); if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0'); }
+  m = s.match(/^(\d{1,2})[\/.-](\d{4})$/); if (m) return m[2] + '-' + m[1].padStart(2, '0');
+  return s;
+}
+function same(cat, expected, got) {
+  if (got == null || got === '') return false;
+  if (cat === 'HLA typing') { const g = x => String(x).replace(/[A-Za-z]+\d*\*/g, '').split(/[,;\/\s]+/).map(t => (t.match(/\d+/) || [''])[0].slice(0, 2)).filter(Boolean).sort().join(','); return g(expected) === g(got); }
+  if (cat === 'Dates') return toIso(got) === toIso(expected);
+  if (cat === 'Numbers and lab values') { const n = String(got).match(/-?\d+(\.\d+)?/); return !!n && Math.abs(parseFloat(n[0]) - parseFloat(expected)) < 1e-9; }
+  return nText(got) === nText(expected);
+}
+function passedCats() { const t = store.get('test.' + $('#model').value); return t ? t.passed : null; }
+async function runTest() {
+  const refFile = $('#tRef').files[0], files = [...$('#tFiles').files];
+  if (!refFile || !files.length) { $('#tMsg').textContent = 'Choose the answer file and the sample charts first.'; return; }
+  if (!(await checkOllama())) return;
+  const ref = JSON.parse(await refFile.text()), score = {}, misses = [];
+  const add = (cat, lang, ok, what) => { for (const k of [cat, 'All ' + lang, 'Overall']) { score[k] = score[k] || { n: 0, ok: 0 }; score[k].n++; if (ok) score[k].ok++; } if (!ok) misses.push(what); };
+  const find = name => files.find(f => f.name.toLowerCase().includes(name.toLowerCase()));
+  const cache = {};
+  async function pagesOf(f) { if (!cache[f.name]) cache[f.name] = await fileToPages(f); return cache[f.name]; }
+  const jobs = ref.bmt.length + ref.mh.length; let done = 0;
+  $('#tRun').disabled = true;
+  for (const t of ref.bmt) {
+    $('#tMsg').textContent = `Reading test item ${++done} of ${jobs}…`;
+    const f = find(t.file); if (!f) { misses.push(t.file + ': file not chosen'); continue; }
+    const pg = (await pagesOf(f))[t.page - 1]; if (!pg) continue;
+    let got = {}; try { got = await readPage(pg, 'bmt'); } catch (e) { got = {}; }
+    for (const col in t.expect) {
+      const exp = t.expect[col], cat = catOf(col, exp), ok = same(cat, exp, got[col]);
+      add(cat, /[\u0600-\u06FF]/.test(exp) ? 'Arabic' : 'English', ok, `${t.file} p${t.page} ${col}: expected “${exp}”, read “${got[col] == null ? '' : got[col]}”`);
+    }
+  }
+  for (const t of ref.mh) {
+    $('#tMsg').textContent = `Reading test item ${++done} of ${jobs}…`;
+    const f = find(t.file); if (!f) { misses.push(t.file + ': file not chosen'); continue; }
+    const pgs = await pagesOf(f), saved = readings; readings = [];
+    for (const p of pgs) { try { readings.push(await readPage(p, 'mh')); } catch (e) { readings.push(null); } }
+    mergeMh(); readings = saved;
+    for (const part of ['patient', 'diagnosis']) for (const k in t[part]) {
+      const exp = t[part][k], cat = catOf(k, exp);
+      add(cat, /[\u0600-\u06FF]/.test(exp) ? 'Arabic' : 'English', same(cat, exp, mh[part][k]), `${t.file} ${k}: expected “${exp}”, read “${mh[part][k] || ''}”`);
+    }
+    for (const x of t.treatments) {
+      const ok = mh.treatments.some(r => toIso(r.date) === x.date);
+      add('Treatment dates', 'English', ok, `${t.file} treatment on ${x.date} (${x.regimen_as_written}) not found`);
+    }
+  }
+  const passed = Object.keys(score).filter(k => !/^(All |Overall)/.test(k) && score[k].n >= 5 && score[k].ok / score[k].n >= 0.95);
+  const result = { at: new Date().toISOString(), model: $('#model').value, score, passed, misses: misses.slice(0, 200) };
+  store.set('test.' + $('#model').value, result);
+  showTest(result); $('#tRun').disabled = false; $('#tMsg').textContent = 'Test finished.';
+}
+function showTest(r) {
+  if (!r) { $('#tOut').innerHTML = '<p class="small bad">No test yet with this model: nothing will be filled in for you.</p>'; return; }
+  const rows = Object.keys(r.score).sort((a, b) => (a === 'Overall') - (b === 'Overall') || a.localeCompare(b)).map(k => {
+    const s = r.score[k], pct = Math.round(100 * s.ok / s.n), ok = r.passed.includes(k);
+    return `<tr><td>${esc(k)}</td><td>${s.ok}/${s.n}</td><td class="${/^(All |Overall)/.test(k) ? '' : ok ? 'ok' : 'bad'}">${pct}%${/^(All |Overall)/.test(k) ? '' : ok ? ' passed' : ' not filled in'}</td></tr>`;
+  }).join('');
+  $('#tOut').innerHTML = `<p class="small">Tested ${new Date(r.at).toLocaleString()} with ${esc(r.model)}.</p><table>${rows}</table>
+    <details><summary class="small">Values it got wrong (${r.misses.length})</summary><div class="small" dir="auto">${r.misses.map(esc).join('<br>')}</div></details>`;
+}
+
 /* ------------------------------------------------------------- wiring */
+$('#tRun').onclick = runTest;
 $('#check').onclick = checkOllama;
-$('#model').onchange = () => store.set('model', $('#model').value);
+$('#model').onchange = () => { store.set('model', $('#model').value); showTest(store.get('test.' + $('#model').value)); };
 $('#saveSetup').onclick = () => { const s = setupFrom($('#setup').value); if (!s) { $('#regMsg').textContent = 'That is not a phone setup link.'; return; } store.set('setup', s); $('#setup').value = ''; $('#regMsg').textContent = 'Link saved on this computer.'; };
 $('#pull').onclick = async () => {
   $('#regMsg').textContent = 'Copying…';
@@ -337,6 +433,7 @@ $('#read').onclick = async () => {
   renderMatch(kind); renderFields(kind); $('#read').disabled = false;
 };
 $('#save').onclick = async () => {
+  if (!$('#checked').checked) { $('#saveMsg').textContent = 'Tick the box once you have checked every value against the pages.'; return; }
   const kind = $('#kind').value, items = buildItems(kind);
   if (!items.length) { $('#saveMsg').textContent = 'Nothing to save.'; return; }
   if (!confirm((chosen ? 'Update ' + chosen.id : 'Add a new patient') + ' in the ' + (REG && REG.mode === 'live' ? '' : 'TEST ') + 'registry?')) return;
@@ -345,7 +442,7 @@ $('#save').onclick = async () => {
   catch (e) { $('#saveMsg').innerHTML = `<span class="bad">Kept on this computer: ${esc(e.message)}</span> It is sent next time you press Copy the registry here.`; }
 };
 if (REG) $('#regMsg').textContent = `Registry copy from ${new Date(REG.at).toLocaleString()} (${REG.bmt.rows.length} BMT patients).`;
-checkOllama();
+checkOllama().then(() => showTest(store.get('test.' + $('#model').value)));
 </script>
 </body>
 </html>
