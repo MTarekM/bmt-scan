@@ -56,3 +56,13 @@ td input { margin: 0; padding: 6px; }
 .mh .kind { font-size: 12px; padding: 1px 6px; border-radius: 6px; background: #eef; }
 .mh .kind.t { background: #e7f0ff; } .mh .kind.r { background: #e9f7ef; } .mh .kind.e { background: #fff4e0; }
 .mh tr.off { opacity: .45; text-decoration: line-through; }
+
+.viewer { position: sticky; top: 52px; z-index: 4; background: #111; border-radius: 12px; margin-bottom: 12px; overflow: hidden; }
+.viewer .vscroll { height: 42vh; overflow: auto; -webkit-overflow-scrolling: touch; }
+.viewer.mini .vscroll { height: 0; }
+.viewer img { display: block; width: 100%; transform-origin: center; }
+.vctl { display: flex; gap: 6px; align-items: center; padding: 6px; background: #222; color: #fff; flex-wrap: wrap; }
+.vctl button { padding: 6px 10px; }
+details.card > summary { cursor: pointer; padding: 4px 0; }
+input[type=date] { width: 100%; font: inherit; padding: 10px; border: 1px solid #ccd3d6; border-radius: 8px; margin-top: 4px; background: #fff; }
+.rec, .mhrec, .hit, .kid { cursor: pointer; }

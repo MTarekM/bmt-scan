@@ -7,7 +7,7 @@
 'use strict';
 
 /* ------------------------------------------------------------- storage */
-const DB_NAME = 'bmtscan', DB_VER = 1;
+const DB_NAME = 'bmtscan', DB_VER = 2;
 let dbp = null;
 function db() {
   if (dbp) return dbp;
@@ -15,9 +15,10 @@ function db() {
     const r = indexedDB.open(DB_NAME, DB_VER);
     r.onupgradeneeded = () => {
       const d = r.result;
-      d.createObjectStore('cases', { keyPath: 'id' });
-      const p = d.createObjectStore('pages', { keyPath: 'id' });
-      p.createIndex('caseId', 'caseId');
+      if (!d.objectStoreNames.contains('cases')) d.createObjectStore('cases', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('pages')) d.createObjectStore('pages', { keyPath: 'id' }).createIndex('caseId', 'caseId');
+      if (!d.objectStoreNames.contains('reg')) d.createObjectStore('reg', { keyPath: 'key' });          // offline copy of the registry
+      if (!d.objectStoreNames.contains('outbox')) d.createObjectStore('outbox', { keyPath: 'id' });     // edits waiting for the sheet
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -77,8 +78,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const fmtDate = t => new Date(t).toLocaleString();
 const STATUS = {
-  draft: 'Not sent yet', queued: 'Waiting for a connection', reading: 'Reading pages', review: 'Ready to check',
-  done: 'Saved to registry', error: 'Needs attention'
+  draft: 'Not entered yet', queued: 'Not entered yet', reading: 'Not entered yet', review: 'Not entered yet',
+  saved: 'Entered', done: 'Saved to registry', error: 'Not entered yet'
 };
 function toast(msg) {
   let el = $('#toast');
@@ -257,49 +258,9 @@ function statusText(c) {
   return STATUS[c.status] || c.status;
 }
 
-let syncing = false;
-async function syncAll() {
-  if (syncing || !navigator.onLine) return;
-  syncing = true;
-  try {
-    const cases = (await allCases()).filter(c => (c.status === 'queued' || c.status === 'reading')
-      && !(/ANTHROPIC_API_KEY|API key/i.test(c.error || '') && Date.now() - (c.lastTry || 0) < 5 * 60e3));   // key missing: try again every 5 minutes
-    if (!S.url || !S.token) {                     // nothing can be sent: say why on each waiting file
-      for (const c of cases) if (c.error !== SETUP_MSG) { c.status = 'queued'; c.error = SETUP_MSG; await putCase(c); }
-      if (cases.length) refresh();
-      return;
-    }
-    for (const c of cases) await syncCase(c.id);
-  } finally { syncing = false; }
-}
-async function syncCase(id) {
-  let c = await getCase(id);
-  c.status = 'reading'; c.error = null; await putCase(c); refresh();
-  try {
-    for (let i = 0; i < c.pages.length; i++) {
-      const n = i + 1, p = await getPage(c.pages[i]);
-      if (c.readPages[n] === p.id + ':' + p.w + 'x' + p.h) continue;      // already read, unchanged
-      const small = await processImage(p.blob, { clean: false, maxSide: SEND_SIDE });
-      const r = await call('uploadPage', { caseId: c.id, page: n, image: await blobToB64(small.blob), mediaType: 'image/jpeg', hint: c.hint || '', registry: c.registry || 'bmt' });
-      c = await getCase(id);
-      c.readPages[n] = p.id + ':' + p.w + 'x' + p.h;
-      c.pageInfo = c.pageInfo || {}; c.pageInfo[n] = r.summary;
-      await putCase(c); refresh();
-    }
-    const pdf = await casePdf(c);
-    const f = await call('finalize', { caseId: c.id, registry: c.registry || 'bmt', pageCount: c.pages.length, scanPdf: pdf.size < 25e6 ? await blobToB64(pdf) : null });
-    c = await getCase(id);
-    c.proposal = f.proposal; c.status = 'review'; c.label = c.label || (f.proposal.identity ? f.proposal.identity.name : f.proposal.org.patient.name);
-    await putCase(c);
-    notify('Ready to check: ' + (c.label || 'a case'));
-  } catch (e) {
-    c = await getCase(id);
-    c.status = e.retryable || !navigator.onLine ? 'queued' : 'error';
-    c.error = String(e.message || e); c.lastTry = Date.now();
-    await putCase(c);
-  }
-  refresh();
-}
+/* Reading with a paid service is gone: everything is entered on the phone and synced by offline.js. */
+function syncAll() { return offSync(); }
+
 function notify(msg) {
   toast(msg);
   if ('Notification' in window && Notification.permission === 'granted') {
@@ -318,7 +279,11 @@ async function render() {
   const v = $('#view');
   if (current.view === 'settings') return renderSettings(v);
   if (current.view === 'case') return renderCase(v, current.id);
-  if (current.view === 'review') return renderReview(v, current.id);
+  if (current.view === 'review') return renderCase(v, current.id);
+  if (current.view === 'registry') return renderRegistry(v);
+  if (current.view === 'record') return renderRecord(v, current.id);
+  if (current.view === 'mhp') return renderMhPatient(v, current.id);
+  if (current.view === 'entry') return renderEntry(v, current.id);
   return renderHome(v);
 }
 
@@ -335,16 +300,20 @@ async function renderHome(v) {
       <span class="status ${c.status}${c.error ? ' error' : ''}">${statusText(c)}${c.status === 'reading' ? ' ' + Object.keys(c.readPages || {}).length + '/' + c.pages.length : ''}</span>
     </div>`;
   }).join('');
-  const banner = (!S.url || !S.token) ? `<div class="card" id="setupBanner" style="border-left:4px solid var(--bad)"><b>Not set up yet.</b> Files can't be sent until you open the setup link from your unit once, or enter the unit code in Settings. <button id="goSettings" class="secondary">Open Settings</button></div>` : '';
-  v.innerHTML = banner + (rows || `<div class="card muted">No files yet. Tap <b>BMT file</b> or <b>Malignant hematology file</b>, then photograph the chart pages one after another.</div>`) +
+  const S0 = await snap(), outN = (await allOut()).length;
+  const regCard = `<section class="card"><div class="row gap" style="justify-content:space-between"><div class="small">${syncLine(S0, outN)}</div>
+    <button id="openReg">Registry${S0 ? ' (' + S0.bmt.rows.length + ')' : ''}</button></div></section>`;
+  const banner = (!S.url || !S.token) ? `<div class="card" id="setupBanner" style="border-left:4px solid var(--bad)"><b>Not set up yet.</b> The registry can't be copied to this phone until you open the setup link from your unit once, or enter the unit code in Settings. <button id="goSettings" class="secondary">Open Settings</button></div>` : '';
+  v.innerHTML = banner + regCard + (rows || `<div class="card muted">No files yet. Tap <b>BMT file</b> or <b>Malignant hematology file</b>, then photograph the chart pages one after another.</div>`) +
     `<div class="fabs"><button class="fab" id="newCase">+ BMT file</button><button class="fab alt2" id="newMh">+ Malignant hematology file</button></div>`;
   if ($('#goSettings')) $('#goSettings').onclick = () => go('settings');
+  $('#openReg').onclick = () => go('registry');
   for (const img of v.querySelectorAll('img[data-thumb]')) {
     if (img.dataset.thumb) getPage(img.dataset.thumb).then(p => { if (p) img.src = p.thumb; });
   }
   v.querySelectorAll('.case').forEach(el => el.onclick = async () => {
     const c = await getCase(el.dataset.id);
-    go(c.status === 'review' || c.status === 'done' ? 'review' : 'case', c.id);
+    go('case', c.id);
   });
   const newCase = registry => async () => {
     const c = { id: uid(), created: Date.now(), label: '', status: 'draft', pages: [], readPages: {}, hint: '', registry };
@@ -367,14 +336,13 @@ async function renderCase(v, id) {
       <div class="tools"><button data-a="left" aria-label="Move earlier">◀</button><button data-a="rot" aria-label="Rotate">⟳</button>
       <button data-a="del" aria-label="Delete">✕</button><button data-a="right" aria-label="Move later">▶</button></div></div>`);
   }
-  const locked = c.status === 'reading';
+  const locked = false;
   v.innerHTML = `
     <section class="card">
       <label>Registry<select id="registry" ${locked ? 'disabled' : ''}>
         <option value="bmt" ${c.registry !== 'malignant' ? 'selected' : ''}>BMT (transplant work-up)</option>
         <option value="malignant" ${c.registry === 'malignant' ? 'selected' : ''}>Malignant hematology (diagnosis, every treatment line, responses)</option></select></label>
       <label>Patient (optional, helps you find the file)<input id="label" dir="auto" value="${esc(c.label)}" placeholder="name or bed"></label>
-      <label>Note for the reader (optional)<input id="hint" value="${esc(c.hint)}" placeholder="e.g. second transplant, pages 10-14 are follow-up"></label>
     </section>
     <section class="card">
       <div class="row gap">
@@ -386,24 +354,18 @@ async function renderCase(v, id) {
     </section>
     <section class="card">
       <div class="row gap">
-        <button id="send" class="warn" ${!c.pages.length || locked ? 'disabled' : ''}>${c.status === 'error' || c.error ? 'Send again' : 'Send for reading'}</button>
+        <button id="send" class="warn" ${!c.pages.length ? 'disabled' : ''}>${c.status === 'saved' ? 'Enter more from these pages' : 'Enter data from these pages'}</button>
         <button id="pdf" class="secondary" ${!c.pages.length ? 'disabled' : ''}>Make PDF</button>
         <button id="delCase" class="secondary">Delete file</button>
       </div>
-      <p class="small muted">${(statusText(c) + (c.error ? ' — ' + esc(c.error) : '')).replace(/\.$/, '')}. Sending works offline too: the file waits and goes when a connection is back.</p>
+      <p class="small muted">${esc(statusText(c))}${c.recordId ? ' as ' + esc(c.recordId) : ''}. Works with no connection: you fill the form while looking at the photos, and it reaches the sheet when you are online.</p>
     </section>`;
   $('#label').onchange = async e => { const x = await getCase(id); x.label = e.target.value.trim(); await putCase(x); };
   $('#registry').onchange = async e => { const x = await getCase(id); x.registry = e.target.value; x.readPages = {}; x.proposal = null; x.status = 'draft'; await putCase(x); };
-  $('#hint').onchange = async e => { const x = await getCase(id); x.hint = e.target.value.trim(); await putCase(x); };
   $('#cam').onclick = () => openCamera(id);
   $('#pick').onclick = () => { const f = $('#filePick'); f.value = ''; f.onchange = () => importFiles(id, f.files); f.click(); };
   $('#pdf').onclick = async () => sharePdf(await getCase(id));
-  $('#send').onclick = async () => {
-    const x = await getCase(id); x.status = 'queued'; x.error = null; await putCase(x);
-    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    toast(!S.url || !S.token ? 'Saved, but not sent: open the setup link from your unit, or enter the unit code in Settings.' : navigator.onLine ? 'Sending…' : 'Saved. It will be sent when you are online.');
-    go('home'); syncAll();
-  };
+  $('#send').onclick = () => go('entry', id);
   $('#delCase').onclick = async () => {
     if (!confirm('Delete this file and its photos from this phone?')) return;
     for (const pid of c.pages) await delPage(pid);
@@ -554,7 +516,8 @@ $('#shutter').onclick = shoot; $('#camDone').onclick = closeCamera;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 function requeueSetupErrors() {
-  return allCases().then(async cs => { for (const c of cs) if (c.status === 'error' && /unit code|registry link|not set up|ANTHROPIC_API_KEY|API key/i.test(c.error || '')) { c.status = 'queued'; await putCase(c); } syncAll(); });
+  // Files queued for the old reading service become files to enter on the phone (no rescanning).
+  return allCases().then(async cs => { for (const c of cs) if (['queued', 'reading', 'error', 'review'].includes(c.status) || c.error) { c.status = c.status === 'done' ? 'done' : 'draft'; c.error = null; await putCase(c); } syncAll(); render(); });
 }
 applySetupLink(); requeueSetupErrors();
 history.replaceState(current, '');
