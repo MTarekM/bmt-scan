@@ -54,7 +54,9 @@ td input { margin: 0; padding: 5px; }
     <p class="small muted">Reads the unit's sample charts and compares every value with a hand-checked answer file. Only kinds of field that score 95% or more are filled in for you; the others stay empty for you to type, with the reader's guess shown beside them.</p>
     <label>Answer file (reader-test-reference.json)<input id="tRef" type="file" accept="application/json"></label>
     <label>The sample charts (the PDFs named in the answer file)<input id="tFiles" type="file" accept="application/pdf,image/*" multiple></label>
+    <div id="tModels" class="small"></div>
     <div class="row"><button id="tRun" class="secondary">Run the test</button><span id="tMsg" class="small"></span></div>
+    <div id="tCompare"></div>
     <div id="tOut"></div>
   </div>
   <div class="card">
@@ -91,7 +93,11 @@ td input { margin: 0; padding: 5px; }
 <script>
 'use strict';
 const OLLAMA = 'http://127.0.0.1:11434';
-const MODELS = ['qwen3-vl:8b', 'qwen3-vl:4b', 'qwen2.5vl:7b'];
+const MODELS = ['qwen3-vl:8b', 'qwen3-vl:4b', 'qwen2.5vl:7b', 'nemotron-3.5-bolt:e4b'];
+// Nemotron Parse: NVIDIA's page reader, run by a small helper on an NVIDIA card; fields are then picked from its text by Nemotron Bolt.
+const PARSE = 'nemotron-parse + bolt', PARSE_URL = 'http://127.0.0.1:8765', BOLT = 'nemotron-3.5-bolt:e4b';
+const HELPER = 'https://mtarekm.github.io/bmt-scan/reader/nemotron_parse_helper.py';
+let HAVE = [], PARSE_STATE = null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -126,10 +132,14 @@ async function checkOllama() {
     const r = await fetch(OLLAMA + '/api/tags'); const j = await r.json();
     const have = (j.models || []).map(m => m.name);
     const usable = MODELS.filter(m => have.some(h => h === m || h === m + ':latest' || h.startsWith(m)));
+    PARSE_STATE = await parseHealth();
+    if (PARSE_STATE && PARSE_STATE.ready && usable.includes(BOLT)) usable.push(PARSE);
+    HAVE = usable;
     $('#model').innerHTML = (usable.length ? usable : MODELS).map(m => `<option>${m}</option>`).join('');
+    renderTestModels();
     if (store.get('model') && usable.includes(store.get('model'))) $('#model').value = store.get('model');
     msg.innerHTML = usable.length ? `<span class="ok">Reader ready.</span> Models on this computer: ${esc(usable.join(', '))}.`
-      : `<span class="bad">The reader is running but has no reading model yet.</span> In a terminal, run <code>ollama pull qwen3-vl:8b</code> (about 6 GB, once). On a computer with 8 GB of memory or less, use <code>qwen3-vl:4b</code>.`;
+      : `<span class="bad">The reader is running but has no reading model yet.</span> In a terminal, run <code>ollama pull qwen3-vl:8b</code> (about 6 GB, once). On a computer with 8 GB of memory or less, use <code>qwen3-vl:4b</code>. To compare NVIDIA's model in the test, also run <code>ollama pull nemotron-3.5-bolt:e4b</code> (about 8 GB).`;
     $('#state').textContent = usable.length ? 'reader ready' : 'model missing';
     return usable.length > 0;
   } catch (e) {
@@ -159,12 +169,21 @@ ${pickHints()}
 Also add "page_type" with a short description of the page.`;
 }
 
-async function readPage(p, kind) {
+async function parseHealth() {
+  try { const r = await fetch(PARSE_URL + '/health'); return await r.json(); } catch (e) { return null; }
+}
+async function readPage(p, kind, model) {
+  model = model || $('#model').value;
   const b64 = p.dataUrl.split(',')[1];
-  const r = await fetch(OLLAMA + '/api/generate', {
-    method: 'POST',
-    body: JSON.stringify({ model: $('#model').value, prompt: prompt(kind), images: [b64], stream: false, format: 'json', options: { temperature: 0, num_ctx: 8192 } })
-  });
+  let body = { model, prompt: prompt(kind), images: [b64], stream: false, format: 'json', options: { temperature: 0, num_ctx: 8192 } };
+  if (model === PARSE) {
+    const pr = await fetch(PARSE_URL + '/parse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: b64 }) });
+    if (!pr.ok) throw new Error('Nemotron Parse error ' + pr.status + ': ' + (await pr.text()).slice(0, 200));
+    const text = (await pr.json()).text || '';
+    body = { model: BOLT, stream: false, format: 'json', options: { temperature: 0, num_ctx: 16384 },
+      prompt: prompt(kind) + '\n\nYou cannot see the page. Below is the text that a page reader copied from it. Use only this text.\n<page_text>\n' + text + '\n</page_text>' };
+  }
+  const r = await fetch(OLLAMA + '/api/generate', { method: 'POST', body: JSON.stringify(body) });
   if (!r.ok) throw new Error('Reader error ' + r.status + ': ' + (await r.text()).slice(0, 200));
   const j = await r.json();
   try { return JSON.parse(j.response); } catch (e) { return { _raw: j.response }; }
@@ -350,33 +369,70 @@ function same(cat, expected, got) {
   if (cat === 'Numbers and lab values') { const n = String(got).match(/-?\d+(\.\d+)?/); return !!n && Math.abs(parseFloat(n[0]) - parseFloat(expected)) < 1e-9; }
   return nText(got) === nText(expected);
 }
+function renderTestModels() {
+  const all = MODELS.concat([PARSE]);
+  const why = m => {
+    if (HAVE.includes(m)) return '';
+    if (m === PARSE) {
+      if (!PARSE_STATE) return `skipped: helper not running. It needs an NVIDIA graphics card; <a href="${HELPER}" download>download the helper</a> and see the setup lines at its top.`;
+      if (!PARSE_STATE.gpu) return 'skipped: no NVIDIA graphics card on this computer.';
+      if (!PARSE_STATE.ready) return 'skipped: ' + esc(PARSE_STATE.error || 'helper still loading');
+      return `skipped: also needs <code>ollama pull ${BOLT}</code>.`;
+    }
+    return `not on this computer (<code>ollama pull ${esc(m)}</code>)`;
+  };
+  $('#tModels').innerHTML = '<p>Models to test side by side:</p>' + all.map(m => `<label class="row" style="gap:6px"><input type="checkbox" class="tm" value="${esc(m)}" style="width:auto" ${HAVE.includes(m) ? 'checked' : 'disabled'}> ${esc(m)} <span class="muted">${why(m)}</span></label>`).join('');
+  showCompare();
+}
+function showCompare() {
+  const ms = MODELS.concat([PARSE]).filter(m => store.get('test.' + m));
+  if (ms.length < 2) { $('#tCompare').innerHTML = ''; return; }
+  const rs = ms.map(m => store.get('test.' + m));
+  const cats = [...new Set(rs.flatMap(r => Object.keys(r.score)))].sort((a, b) => (/^(All |Overall)/.test(a)) - (/^(All |Overall)/.test(b)) || a.localeCompare(b));
+  const cell = (r, c) => { const s = r.score[c]; if (!s) return '<td>-</td>'; const pct = Math.round(100 * s.ok / s.n), sum = /^(All |Overall)/.test(c); return `<td class="${sum ? '' : r.passed.includes(c) ? 'ok' : 'bad'}">${pct}% <span class="muted">${s.ok}/${s.n}</span></td>`; };
+  $('#tCompare').innerHTML = `<h3>Side by side</h3><table><tr><th></th>${ms.map(m => `<th>${esc(m)}</th>`).join('')}</tr>${cats.map(c => `<tr><td>${esc(c)}</td>${rs.map(r => cell(r, c)).join('')}</tr>`).join('')}</table>
+    <p class="small muted">Green: 95% or more, so filled in for you with that model. Pick the reading model above to use its results.</p>`;
+}
 function passedCats() { const t = store.get('test.' + $('#model').value); return t ? t.passed : null; }
 async function runTest() {
   const refFile = $('#tRef').files[0], files = [...$('#tFiles').files];
   if (!refFile || !files.length) { $('#tMsg').textContent = 'Choose the answer file and the sample charts first.'; return; }
   if (!(await checkOllama())) return;
-  const ref = JSON.parse(await refFile.text()), score = {}, misses = [];
+  const models = [...document.querySelectorAll('.tm:checked')].map(x => x.value);
+  if (!models.length) { $('#tMsg').textContent = 'Tick at least one model to test.'; return; }
+  const ref = JSON.parse(await refFile.text());
+  const cache = {};
+  $('#tRun').disabled = true;
+  for (let mi = 0; mi < models.length; mi++) {
+    try { await testModel(models[mi], ref, files, cache, `Model ${mi + 1} of ${models.length} (${models[mi]}): `); }
+    catch (e) { $('#tMsg').textContent = models[mi] + ' stopped: ' + e.message; }
+  }
+  $('#tRun').disabled = false; $('#tMsg').textContent = 'Test finished.';
+  showTest(store.get('test.' + $('#model').value)); showCompare();
+}
+async function testModel(model, ref, files, cache, label) {
+  const score = {}, misses = [];
+  let reads = 0, fails = 0, lastErr = '';
+  const read = async (pg, kind) => { reads++; try { return await readPage(pg, kind, model); } catch (e) { fails++; lastErr = e.message; return null; } };
   const add = (cat, lang, ok, what) => { for (const k of [cat, 'All ' + lang, 'Overall']) { score[k] = score[k] || { n: 0, ok: 0 }; score[k].n++; if (ok) score[k].ok++; } if (!ok) misses.push(what); };
   const find = name => files.find(f => f.name.toLowerCase().includes(name.toLowerCase()));
-  const cache = {};
   async function pagesOf(f) { if (!cache[f.name]) cache[f.name] = await fileToPages(f); return cache[f.name]; }
   const jobs = ref.bmt.length + ref.mh.length; let done = 0;
-  $('#tRun').disabled = true;
   for (const t of ref.bmt) {
-    $('#tMsg').textContent = `Reading test item ${++done} of ${jobs}…`;
+    $('#tMsg').textContent = `${label}reading test item ${++done} of ${jobs}…`;
     const f = find(t.file); if (!f) { misses.push(t.file + ': file not chosen'); continue; }
     const pg = (await pagesOf(f))[t.page - 1]; if (!pg) continue;
-    let got = {}; try { got = await readPage(pg, 'bmt'); } catch (e) { got = {}; }
+    const got = (await read(pg, 'bmt')) || {};
     for (const col in t.expect) {
       const exp = t.expect[col], cat = catOf(col, exp), ok = same(cat, exp, got[col]);
       add(cat, /[\u0600-\u06FF]/.test(exp) ? 'Arabic' : 'English', ok, `${t.file} p${t.page} ${col}: expected “${exp}”, read “${got[col] == null ? '' : got[col]}”`);
     }
   }
   for (const t of ref.mh) {
-    $('#tMsg').textContent = `Reading test item ${++done} of ${jobs}…`;
+    $('#tMsg').textContent = `${label}reading test item ${++done} of ${jobs}…`;
     const f = find(t.file); if (!f) { misses.push(t.file + ': file not chosen'); continue; }
     const pgs = await pagesOf(f), saved = readings; readings = [];
-    for (const p of pgs) { try { readings.push(await readPage(p, 'mh')); } catch (e) { readings.push(null); } }
+    for (const p of pgs) readings.push(await read(p, 'mh'));
     mergeMh(); readings = saved;
     for (const part of ['patient', 'diagnosis']) for (const k in t[part]) {
       const exp = t[part][k], cat = catOf(k, exp);
@@ -387,10 +443,10 @@ async function runTest() {
       add('Treatment dates', 'English', ok, `${t.file} treatment on ${x.date} (${x.regimen_as_written}) not found`);
     }
   }
+  if (reads && fails === reads) throw new Error('it could not read any page (' + lastErr + '). Nothing was scored.');
+  if (fails) misses.unshift(`${fails} of ${reads} pages could not be read (${lastErr}); their values count as wrong.`);
   const passed = Object.keys(score).filter(k => !/^(All |Overall)/.test(k) && score[k].n >= 5 && score[k].ok / score[k].n >= 0.95);
-  const result = { at: new Date().toISOString(), model: $('#model').value, score, passed, misses: misses.slice(0, 200) };
-  store.set('test.' + $('#model').value, result);
-  showTest(result); $('#tRun').disabled = false; $('#tMsg').textContent = 'Test finished.';
+  store.set('test.' + model, { at: new Date().toISOString(), model, score, passed, misses: misses.slice(0, 200) });
 }
 function showTest(r) {
   if (!r) { $('#tOut').innerHTML = '<p class="small bad">No test yet with this model: nothing will be filled in for you.</p>'; return; }

@@ -1,6 +1,6 @@
 // Keeps the app usable with no connection. Calls to the registry are never cached.
 // Online: always the newest app files (network first). Offline: the copy saved last time.
-const CACHE = 'bmtscan-v11';
+const CACHE = 'bmtscan-v12';
 const SHELL = ['./', 'index.html', 'app.js', 'offline.js', 'mh.js', 'pdfwriter.js', 'styles.css', 'manifest.webmanifest', 'icon.svg'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
