@@ -356,6 +356,7 @@ async function renderCase(v, id) {
       <div class="row gap">
         <button id="send" class="warn" ${!c.pages.length ? 'disabled' : ''}>${c.status === 'saved' ? 'Enter more from these pages' : 'Enter data from these pages'}</button>
         <button id="pdf" class="secondary" ${!c.pages.length ? 'disabled' : ''}>Make PDF</button>
+        <button id="sharePh" class="secondary" ${!c.pages.length ? 'disabled' : ''}>Share photos</button>
         <button id="delCase" class="secondary">Delete file</button>
       </div>
       <p class="small muted">${esc(statusText(c))}${c.recordId ? ' as ' + esc(c.recordId) : ''}. Works with no connection: you fill the form while looking at the photos, and it reaches the sheet when you are online.</p>
@@ -365,6 +366,12 @@ async function renderCase(v, id) {
   $('#cam').onclick = () => openCamera(id);
   $('#pick').onclick = () => { const f = $('#filePick'); f.value = ''; f.onchange = () => importFiles(id, f.files); f.click(); };
   $('#pdf').onclick = async () => sharePdf(await getCase(id));
+  $('#sharePh').onclick = async () => {                    // for the laptop reader: the pages as photos
+    const x = await getCase(id), files = [];
+    for (let i = 0; i < x.pages.length; i++) { const p = await getPage(x.pages[i]); files.push(new File([p.blob], 'page-' + String(i + 1).padStart(2, '0') + '.jpg', { type: 'image/jpeg' })); }
+    if (navigator.canShare && navigator.canShare({ files })) { try { await navigator.share({ files }); } catch (e) { /* cancelled */ } }
+    else toast('This phone cannot share several photos at once. Use Make PDF instead.');
+  };
   $('#send').onclick = () => go('entry', id);
   $('#delCase').onclick = async () => {
     if (!confirm('Delete this file and its photos from this phone?')) return;

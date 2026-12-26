@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BMT chart reader (offline, on this computer)</title>
+<style>
+:root { --c: #0f4c5c; --bg: #f4f6f7; --muted: #66737a; --bad: #b00020; --ok: #1b7f4b; --warn: #fff4e0; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.4 system-ui, "Segoe UI", Roboto, "Noto Sans Arabic", sans-serif; background: var(--bg); color: #1d2327; }
+header { background: var(--c); color: #fff; padding: 10px 16px; display: flex; gap: 12px; align-items: center; }
+header h1 { font-size: 18px; margin: 0; flex: 1; }
+main { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1fr); gap: 12px; padding: 12px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.card { background: #fff; border-radius: 10px; padding: 12px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+h2 { font-size: 15px; margin: 0 0 8px; }
+label { display: block; margin: 6px 0; font-size: 13px; color: var(--muted); }
+input, select, textarea { width: 100%; font: inherit; padding: 7px; border: 1px solid #ccd3d6; border-radius: 6px; margin-top: 3px; }
+button { font: inherit; border: 0; border-radius: 8px; padding: 9px 14px; background: var(--c); color: #fff; cursor: pointer; }
+button.secondary { background: #dfe6e8; color: #1d2327; }
+button:disabled { opacity: .5; cursor: default; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.muted { color: var(--muted); } .small { font-size: 13px; }
+.pages { display: flex; gap: 6px; flex-wrap: wrap; }
+.pages img { width: 70px; height: 92px; object-fit: cover; border-radius: 4px; border: 2px solid transparent; cursor: pointer; }
+.pages img.on { border-color: var(--c); }
+.pages img.done { outline: 3px solid var(--ok); }
+#big { width: 100%; max-height: 80vh; object-fit: contain; background: #222; border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; }
+td { border-bottom: 1px solid #eef1f2; padding: 4px; vertical-align: top; font-size: 13px; }
+td:first-child { width: 38%; color: var(--muted); }
+td input { margin: 0; padding: 5px; }
+.flag { background: var(--warn); border-left: 4px solid #e36414; padding: 6px 8px; border-radius: 6px; margin: 4px 0; font-size: 13px; }
+.ok { color: var(--ok); } .bad { color: var(--bad); }
+.alt { display: inline-block; margin: 2px 4px 0 0; font-size: 12px; padding: 1px 7px; border-radius: 99px; background: #e8eef0; color: #1d2327; }
+</style>
+</head>
+<body>
+<header><h1>BMT chart reader <span class="small">(runs on this computer, no key, nothing sent out)</span></h1><span id="state" class="small"></span></header>
+<main>
+<section>
+  <div class="card">
+    <h2>1. Reader on this computer</h2>
+    <div class="row"><label style="flex:1">Reading model<select id="model"></select></label><button id="check" class="secondary">Check again</button></div>
+    <div id="ollamaMsg" class="small"></div>
+  </div>
+  <div class="card">
+    <h2>2. Registry link</h2>
+    <label>Paste your unit's phone setup link once (needed only to save; reading works without it)<input id="setup" placeholder="https://mtarekm.github.io/bmt-scan/#url=...&code=..."></label>
+    <div class="row"><button id="saveSetup" class="secondary">Save link</button><button id="pull" class="secondary">Copy the registry here</button><span id="regMsg" class="small muted"></span></div>
+  </div>
+  <div class="card">
+    <h2>3. Chart pages</h2>
+    <div class="row">
+      <select id="kind" style="width:auto"><option value="bmt">BMT file</option><option value="mh">Malignant hematology file</option></select>
+      <input id="files" type="file" accept="image/*,application/pdf" multiple style="width:auto">
+      <button id="read" disabled>Read all pages</button>
+    </div>
+    <p class="small muted">Photos from the phone (Share photos), scans, or the phone's PDF. Each page takes about 30 seconds to a few minutes, depending on this computer.</p>
+    <div class="pages" id="pages"></div>
+    <div id="progress" class="small"></div>
+  </div>
+  <div class="card"><img id="big" alt=""></div>
+</section>
+<section>
+  <div class="card" id="matchCard" hidden>
+    <h2>4. Which patient is this?</h2>
+    <input id="pq" dir="auto" placeholder="Search name or record number">
+    <div id="hits"></div>
+    <label class="row"><input type="radio" name="dec" value="new" checked style="width:auto"> New patient</label>
+    <div id="chosen" class="small"></div>
+  </div>
+  <div class="card" id="fieldsCard" hidden>
+    <h2>5. Check what was read</h2>
+    <p class="small muted">Look at each value against the page. Grey chips are other pages' readings: tap one to use it. Empty boxes were not found.</p>
+    <div id="flags"></div>
+    <table id="fields"></table>
+    <div class="row" style="margin-top:10px"><button id="save">Save to registry</button><span id="saveMsg" class="small"></span></div>
+  </div>
+</section>
+</main>
+<script>
+'use strict';
+const OLLAMA = 'http://127.0.0.1:11434';
+const MODELS = ['qwen3-vl:8b', 'qwen3-vl:4b', 'qwen2.5vl:7b'];
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const store = { get: k => JSON.parse(localStorage.getItem('reader.' + k) || 'null'), set: (k, v) => localStorage.setItem('reader.' + k, JSON.stringify(v)) };
+let pages = [], readings = [], REG = store.get('reg'), chosen = null;
+
+/* Built-in field lists, used until the registry is copied here (then the registry's own Form fields are used). */
+const BMT_FIELDS = ['name', 'index', 'Sex', 'Age', 'Diagnosis', 'Malignant/Benign', 'DayZero', 'Donor Sex', 'Donor Age', 'HLA A_R', 'HLA B_R', 'HLA C_R',
+  'HLA DR_R', 'R_DQB', 'HLA A_D', 'HLA B_D', 'HLA C_D', 'HLA DR_D', 'D-DQB', 'ABO R', 'ABO D', 'CMV recipient', 'CMV Donor', 'DSA', 'MRD_pre', 'Refined DRI',
+  'HSCT-CI', 'TBI', 'FLU', 'Bu', 'Mel', 'Cy', 'ATG', 'PTCy', 'CD34 Dose', 'CSA', 'MMF', 'Neutrophil Engraftment', 'Plt Engraftment', 'aGVHD Grade', 'cGVHD',
+  'CMV R Day', 'Relapse', 'Live', 'COD', 'Notes'];
+const MH_PATIENT = ['name', 'name_latin', 'rank', 'hospital_no', 'sex', 'dob', 'age_at_presentation', 'date_first_presentation', 'comorbidities'];
+const MH_DX = ['diagnosis_as_written', 'dx_group', 'date_of_diagnosis', 'presentation', 'stage', 'risk_group', 'wbc', 'hb', 'plt', 'pb_blasts_pct',
+  'bm_blasts_pct', 'bm_findings', 'ipt_positive', 'ipt_negative', 'karyotype', 'fish_molecular', 'cns_status', 'histology', 'ihc_positive', 'ihc_negative'];
+
+function bmtFields() {
+  if (!REG || !REG.form || !REG.form.rows) return BMT_FIELDS;
+  const H = REG.form.headers, c = H.indexOf('column'), t = H.indexOf('type');
+  return REG.form.rows.filter(r => r[c] && r[t] !== 'derived' && r[t] !== 'unit').map(r => String(r[c]));
+}
+function picks(col) { return REG && REG.picklists ? REG.picklists.filter(r => r[0] === col).map(r => String(r[1])) : []; }
+
+/* ------------------------------------------------------------ Ollama */
+async function checkOllama() {
+  const msg = $('#ollamaMsg');
+  try {
+    const r = await fetch(OLLAMA + '/api/tags'); const j = await r.json();
+    const have = (j.models || []).map(m => m.name);
+    const usable = MODELS.filter(m => have.some(h => h === m || h === m + ':latest' || h.startsWith(m)));
+    $('#model').innerHTML = (usable.length ? usable : MODELS).map(m => `<option>${m}</option>`).join('');
+    if (store.get('model') && usable.includes(store.get('model'))) $('#model').value = store.get('model');
+    msg.innerHTML = usable.length ? `<span class="ok">Reader ready.</span> Models on this computer: ${esc(usable.join(', '))}.`
+      : `<span class="bad">The reader is running but has no reading model yet.</span> In a terminal, run <code>ollama pull qwen3-vl:8b</code> (about 6 GB, once). On a computer with 8 GB of memory or less, use <code>qwen3-vl:4b</code>.`;
+    $('#state').textContent = usable.length ? 'reader ready' : 'model missing';
+    return usable.length > 0;
+  } catch (e) {
+    msg.innerHTML = `<span class="bad">The reader is not running on this computer.</span> Install Ollama from ollama.com (free), start it, then press Check again.`;
+    $('#state').textContent = 'reader not running';
+    return false;
+  }
+}
+
+function prompt(kind) {
+  if (kind === 'mh') return `You are reading ONE photographed page of an Egyptian hospital hematology chart (printed forms with English and Arabic handwriting).
+Copy what is written; do not guess. Keep Arabic names in Arabic script. Dates: write YYYY-MM-DD only when day, month and year are all visible; otherwise copy them as written.
+Return one JSON object with these keys (leave out any key that is not on this page):
+"page_type": short description of the page,
+"patient": {${MH_PATIENT.map(k => `"${k}"`).join(', ')}},
+"diagnosis": {${MH_DX.map(k => `"${k}"`).join(', ')}},
+"treatments": [{"date": "", "regimen_as_written": "", "phase": "", "cycle_no": "", "drugs_doses": "", "notes": ""}],
+"responses": [{"date": "", "method": "", "result_as_written": "", "response": ""}],
+"events": [{"date": "", "event": "", "details": ""}].
+sex: 1 for male, 2 for female.`;
+  return `You are reading ONE photographed page of an Egyptian hospital bone marrow transplant chart (printed forms with English and Arabic handwriting).
+Copy what is written; do not guess. Keep the patient's name in Arabic script as written. Dates: write YYYY-MM-DD only when day, month and year are all visible.
+Sex: 1 for male, 2 for female. HLA: two antigens or alleles per locus separated by a comma, e.g. "02,24".
+Return one JSON object. Use only these keys, and leave out any key that is not on this page:
+${JSON.stringify(bmtFields())}
+Also add "page_type" with a short description of the page.`;
+}
+
+async function readPage(p, kind) {
+  const b64 = p.dataUrl.split(',')[1];
+  const r = await fetch(OLLAMA + '/api/generate', {
+    method: 'POST',
+    body: JSON.stringify({ model: $('#model').value, prompt: prompt(kind), images: [b64], stream: false, format: 'json', options: { temperature: 0, num_ctx: 8192 } })
+  });
+  if (!r.ok) throw new Error('Reader error ' + r.status + ': ' + (await r.text()).slice(0, 200));
+  const j = await r.json();
+  try { return JSON.parse(j.response); } catch (e) { return { _raw: j.response }; }
+}
+
+/* ------------------------------------------------------------- pages */
+async function fileToPages(file) {
+  if (file.type === 'application/pdf') {
+    if (!window.pdfjsLib) await new Promise((res, rej) => {
+      const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+      s.onload = res; s.onerror = () => rej(new Error('Opening a PDF needs a connection the first time. Photos work offline.')); document.head.appendChild(s);
+    });
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, out = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const pg = await doc.getPage(i), v0 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: 1600 / Math.max(v0.width, v0.height) });
+      const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+      await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      out.push({ name: file.name + ' p' + i, dataUrl: c.toDataURL('image/jpeg', 0.85) });
+    }
+    return out;
+  }
+  const url = URL.createObjectURL(file);
+  const im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  const k = Math.min(1, 1600 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+  c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(url);
+  return [{ name: file.name, dataUrl: c.toDataURL('image/jpeg', 0.85) }];
+}
+function showPages() {
+  $('#pages').innerHTML = pages.map((p, i) => `<img src="${p.dataUrl}" data-i="${i}" class="${readings[i] ? 'done' : ''}" title="${esc(p.name)}">`).join('');
+  $('#pages').querySelectorAll('img').forEach(im => im.onclick = () => { $('#big').src = pages[+im.dataset.i].dataUrl; $('#pages').querySelectorAll('img').forEach(x => x.classList.toggle('on', x === im)); });
+  if (pages[0] && !$('#big').src) $('#big').src = pages[0].dataUrl;
+  $('#read').disabled = !pages.length;
+}
+
+/* -------------------------------------------------- merge and review */
+let merged = {}, alts = {};
+function mergeBmt() {
+  merged = {}; alts = {};
+  readings.forEach((r, i) => { if (!r) return; Object.keys(r).forEach(k => {
+    const v = r[k]; if (k === 'page_type' || k.startsWith('_') || v == null || v === '' || typeof v === 'object') return;
+    const s = String(v).trim(); if (!s) return;
+    if (!(k in merged)) merged[k] = { value: s, page: i + 1 };
+    else if (merged[k].value !== s) (alts[k] = alts[k] || []).push({ value: s, page: i + 1 });
+  }); });
+}
+let mh = null;
+function mergeMh() {
+  mh = { patient: {}, diagnosis: {}, treatments: [], responses: [], events: [] }; alts = {};
+  readings.forEach((r, i) => { if (!r) return;
+    ['patient', 'diagnosis'].forEach(part => { const o = r[part] || {}; Object.keys(o).forEach(k => {
+      const s = o[k] == null ? '' : String(o[k]).trim(); if (!s) return;
+      if (!(k in mh[part])) mh[part][k] = s; else if (mh[part][k] !== s) (alts[part + '.' + k] = alts[part + '.' + k] || []).push({ value: s, page: i + 1 });
+    }); });
+    ['treatments', 'responses', 'events'].forEach(t => (r[t] || []).forEach(x => { if (x && Object.values(x).some(v => v)) mh[t].push(Object.assign({ page: i + 1 }, x)); }));
+  });
+}
+function normAr(s) {
+  return String(s == null ? '' : s).toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim();
+}
+function regRows(kind) {
+  if (!REG) return [];
+  if (kind === 'mh') { const t = REG.mh && REG.mh['MH Patients']; if (!t) return []; const n = t.headers.indexOf('name'), id = t.headers.indexOf('mh_id');
+    return t.rows.map(r => ({ id: r[id], name: r[n], sub: r[id], obj: Object.fromEntries(t.headers.map((h, j) => [h, r[j]])) })); }
+  const H = REG.bmt.headers, ix = h => H.indexOf(h);
+  return REG.bmt.rows.map(r => ({ id: r[ix('record_id')], name: r[ix('name')], sub: r[ix('record_id')] + ' · ' + (r[ix('Diagnosis')] || '') + ' · Day 0 ' + (r[ix('DayZero')] || '?'),
+    obj: Object.fromEntries(H.map((h, j) => [h, r[j]])) }));
+}
+function renderMatch(kind) {
+  $('#matchCard').hidden = false;
+  const name = kind === 'mh' ? (mh.patient.name || '') : (merged.name ? merged.name.value : '');
+  $('#pq').value = name; chosen = null; $('#chosen').textContent = REG ? '' : 'Copy the registry here (step 2) to look for this patient among existing records.';
+  const show = () => {
+    const q = normAr($('#pq').value), rows = regRows(kind);
+    const hits = q ? rows.filter(r => normAr(r.name + ' ' + r.sub).includes(q)).slice(0, 10) : [];
+    $('#hits').innerHTML = hits.map(h => `<label class="row"><input type="radio" name="dec" value="${esc(h.id)}" style="width:auto"> <span dir="auto"><b>${esc(h.name)}</b></span> <span class="small muted">${esc(h.sub)}</span></label>`).join('');
+    document.querySelectorAll('input[name=dec]').forEach(x => x.onchange = () => { chosen = x.value === 'new' ? null : rows.find(r => r.id === x.value); renderFields(kind); });
+  };
+  $('#pq').oninput = show; show();
+}
+function fieldRow(key, label, val, alt) {
+  const list = picks(label);
+  const dl = list.length ? `<datalist id="dl${esc(key)}">${list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '';
+  const cur = chosen && chosen.obj[label] != null && chosen.obj[label] !== '' ? `<div class="small muted" dir="auto">registry now: ${esc(chosen.obj[label])}</div>` : '';
+  return `<tr><td>${esc(label)}</td><td><input data-k="${esc(key)}" dir="auto" value="${esc(val)}" ${list.length ? `list="dl${esc(key)}"` : ''}>${dl}${cur}
+    ${(alt || []).map(a => `<button class="alt" data-k="${esc(key)}" data-v="${esc(a.value)}">p${a.page}: ${esc(a.value)}</button>`).join('')}</td></tr>`;
+}
+function renderFields(kind) {
+  $('#fieldsCard').hidden = false;
+  let html = '';
+  if (kind === 'mh') {
+    html += '<tr><td colspan="2"><b>Patient</b></td></tr>' + MH_PATIENT.map(k => fieldRow('patient.' + k, k, mh.patient[k] || '', alts['patient.' + k])).join('');
+    html += '<tr><td colspan="2"><b>Diagnosis</b></td></tr>' + MH_DX.map(k => fieldRow('diagnosis.' + k, k, mh.diagnosis[k] || '', alts['diagnosis.' + k])).join('');
+    ['treatments', 'responses', 'events'].forEach(t => {
+      html += `<tr><td colspan="2"><b>${t} (${mh[t].length})</b> <span class="small muted">one line each; untick to leave out</span></td></tr>`;
+      html += mh[t].map((x, i) => `<tr><td><label class="row"><input type="checkbox" data-keep="${t}.${i}" checked style="width:auto"> p${x.page}</label></td>
+        <td><input data-row="${t}.${i}" dir="auto" value="${esc(Object.entries(x).filter(([k]) => k !== 'page').map(([k, v]) => v ? k + ': ' + v : '').filter(Boolean).join(' | '))}"></td></tr>`).join('');
+    });
+  } else {
+    const keys = bmtFields().filter(k => merged[k] || alts[k]).concat(bmtFields().filter(k => !merged[k] && !alts[k]));
+    html = keys.map(k => fieldRow(k, k, merged[k] ? merged[k].value : '', alts[k])).join('');
+  }
+  $('#fields').innerHTML = html;
+  $('#fields').querySelectorAll('.alt').forEach(b => b.onclick = () => { $('#fields').querySelector(`input[data-k="${CSS.escape(b.dataset.k)}"]`).value = b.dataset.v; });
+  const unread = readings.filter(r => r && r._raw).length;
+  $('#flags').innerHTML = (unread ? `<div class="flag">${unread} page(s) gave an answer the reader could not use. Fill those fields by hand.</div>` : '') +
+    (chosen ? `<div class="flag">Updating ${esc(chosen.id)}: a value already in the registry is changed only if you edit it here; empty fields stay as they are.</div>` : '');
+}
+
+/* ------------------------------------------------------------- saving */
+function setupFrom(text) {
+  const i = (text || '').indexOf('#'); if (i < 0) return null;
+  const q = new URLSearchParams(text.slice(i + 1)), url = q.get('url'), code = q.get('code');
+  if (!code || !url || !/^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(url)) return null;
+  return { url, code };
+}
+async function call(action, body) {
+  const s = store.get('setup'); if (!s) throw new Error('Paste the setup link in step 2 first.');
+  const r = await fetch(s.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action, token: s.code, user: 'laptop reader' }, body)) });
+  const j = await r.json(); if (!j.ok) throw new Error(j.error === 'Not authorised' ? 'The unit code in the setup link was not accepted.' : j.error); return j;
+}
+function buildItems(kind) {
+  const val = k => { const el = $('#fields').querySelector(`input[data-k="${CSS.escape(k)}"]`); return el ? el.value.trim() : ''; };
+  const items = [];
+  if (kind === 'mh') {
+    const pid = chosen ? chosen.id : 'tmp-' + uid(), patient = { mh_id: pid }, base = {};
+    MH_PATIENT.forEach(k => { const v = val('patient.' + k); const old = chosen ? String(chosen.obj[k] == null ? '' : chosen.obj[k]) : '';
+      if (v && v !== old) { patient[k] = v; base[k] = old; } });
+    if (Object.keys(patient).length > 1 || !chosen) items.push({ id: uid(), kind: 'mh', tab: 'MH Patients', row: patient, base });
+    const dx = { dx_id: 'tmp-' + uid(), mh_id: pid }; MH_DX.forEach(k => { const v = val('diagnosis.' + k); if (v) dx[k] = v; });
+    if (Object.keys(dx).length > 2) items.push({ id: uid(), kind: 'mh', tab: 'MH Diagnoses', row: dx, base: {} });
+    const tabOf = { treatments: 'MH Treatments', responses: 'MH Responses', events: 'MH Events' }, idOf = { treatments: 'tx_id', responses: 'resp_id', events: 'event_id' };
+    ['treatments', 'responses', 'events'].forEach(t => mh[t].forEach((x, i) => {
+      if (!$('#fields').querySelector(`input[data-keep="${t}.${i}"]`).checked) return;
+      const row = { [idOf[t]]: 'tmp-' + uid(), mh_id: pid, page: x.page };
+      const text = $('#fields').querySelector(`input[data-row="${t}.${i}"]`).value;
+      text.split('|').forEach(part => { const m = part.match(/^\s*([\w ]+?)\s*:\s*(.*)$/); if (m) row[m[1].trim().replace(/ /g, '_')] = m[2].trim(); });
+      if (row.date && !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) { row.date_as_written = row.date; delete row.date; }
+      items.push({ id: uid(), kind: 'mh', tab: tabOf[t], row, base: {} });
+    }));
+    return items;
+  }
+  const values = {}, base = {};
+  bmtFields().forEach(k => { const v = val(k); const old = chosen ? String(chosen.obj[k] == null ? '' : chosen.obj[k]) : '';
+    if (v && v !== old) { values[k] = v; base[k] = old; } });
+  if (Object.keys(values).length) items.push({ id: uid(), kind: 'bmt', recordId: chosen ? chosen.id : 'tmp-' + uid(), values, base });
+  return items;
+}
+async function flushOutbox() {
+  const out = store.get('outbox') || []; if (!out.length) return 0;
+  const r = await call('push', { items: out });
+  const left = out.filter(it => !(r.results || []).some(x => x.id === it.id && x.ok));
+  store.set('outbox', left);
+  return out.length - left.length;
+}
+
+/* ------------------------------------------------------------- wiring */
+$('#check').onclick = checkOllama;
+$('#model').onchange = () => store.set('model', $('#model').value);
+$('#saveSetup').onclick = () => { const s = setupFrom($('#setup').value); if (!s) { $('#regMsg').textContent = 'That is not a phone setup link.'; return; } store.set('setup', s); $('#setup').value = ''; $('#regMsg').textContent = 'Link saved on this computer.'; };
+$('#pull').onclick = async () => {
+  $('#regMsg').textContent = 'Copying…';
+  try { const r = await call('pull', {}); REG = { bmt: r.bmt, form: r.form, picklists: r.picklists, mh: r.mh, at: r.pulledAt, mode: r.mode }; store.set('reg', REG);
+    $('#regMsg').textContent = `Copied ${r.bmt.rows.length} BMT patients (${r.mode} mode).`;
+    const n = await flushOutbox(); if (n) $('#regMsg').textContent += ` Sent ${n} saved file(s) that were waiting.`;
+  } catch (e) { $('#regMsg').textContent = e.message; }
+};
+$('#files').onchange = async () => {
+  pages = []; readings = []; $('#big').removeAttribute('src');
+  for (const f of $('#files').files) { try { pages.push(...await fileToPages(f)); } catch (e) { $('#progress').textContent = e.message; } }
+  showPages();
+};
+$('#read').onclick = async () => {
+  if (!(await checkOllama())) return;
+  const kind = $('#kind').value; $('#read').disabled = true; readings = [];
+  for (let i = 0; i < pages.length; i++) {
+    $('#progress').textContent = `Reading page ${i + 1} of ${pages.length}…`; $('#big').src = pages[i].dataUrl;
+    const t = Date.now();
+    try { readings[i] = await readPage(pages[i], kind); } catch (e) { readings[i] = { _raw: String(e.message) }; }
+    showPages(); $('#progress').textContent = `Page ${i + 1} read in ${Math.round((Date.now() - t) / 1000)} s.`;
+  }
+  $('#progress').textContent = `All ${pages.length} pages read. Check the values on the right.`;
+  if (kind === 'mh') mergeMh(); else mergeBmt();
+  renderMatch(kind); renderFields(kind); $('#read').disabled = false;
+};
+$('#save').onclick = async () => {
+  const kind = $('#kind').value, items = buildItems(kind);
+  if (!items.length) { $('#saveMsg').textContent = 'Nothing to save.'; return; }
+  if (!confirm((chosen ? 'Update ' + chosen.id : 'Add a new patient') + ' in the ' + (REG && REG.mode === 'live' ? '' : 'TEST ') + 'registry?')) return;
+  store.set('outbox', (store.get('outbox') || []).concat(items));
+  try { const n = await flushOutbox(); $('#saveMsg').innerHTML = `<span class="ok">Saved (${n} part(s) sent).</span>`; }
+  catch (e) { $('#saveMsg').innerHTML = `<span class="bad">Kept on this computer: ${esc(e.message)}</span> It is sent next time you press Copy the registry here.`; }
+};
+if (REG) $('#regMsg').textContent = `Registry copy from ${new Date(REG.at).toLocaleString()} (${REG.bmt.rows.length} BMT patients).`;
+checkOllama();
+</script>
+</body>
+</html>
